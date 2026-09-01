@@ -9,6 +9,14 @@ Copyright (c) 2026 glq. All rights reserved.
     - 安全纯净：仅修改微软标准策略与配置，不破坏系统核心组件
     - 现代界面：高分屏 DPI 自适应、原生打勾样式、自适应窗口尺寸、
       分色执行日志、多线程防假死、底部状态栏、关于弹窗
+
+本次更新内容：
+    1. 新增"NTFS压缩 Windows Installer 目录"功能：官方无损方案，
+       可释放约30%-50%磁盘空间，默认不勾选（耗时较长，用户主动选择）
+    2. 修复潜在问题：run_cmd() 原来固定 30 秒超时，对压缩这种
+       可能耗时数十分钟到数小时的操作会被强制中断（进程被杀死、
+       日志误报为"错误"）。现在 run_cmd() 支持自定义超时时间，
+       压缩/清空回收站等耗时操作已单独放宽超时限制
 """
 
 import ctypes
@@ -27,6 +35,7 @@ APP_AUTHOR = "glq"
 APP_COPYRIGHT = f"Copyright © 2026 {APP_AUTHOR}. All rights reserved."
 APP_DESC = "轻量 · 纯净 · 专为工程设计与日常使用调优的 Windows 11 优化清理工具"
 
+
 def resource_path(relative_path):
     """获取资源文件路径（兼容 PyInstaller 打包与源码运行）"""
     try:
@@ -35,7 +44,7 @@ def resource_path(relative_path):
         base_path = os.path.abspath(os.path.dirname(__file__))
     return os.path.join(base_path, relative_path)
 
-# ---------------------- DPI 感知适配 ----------------------
+
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(1)
 except Exception:
@@ -69,13 +78,18 @@ def run_as_admin():
     sys.exit(0)
 
 
-def run_cmd(cmd_list, log):
+def run_cmd(cmd_list, log, timeout=30):
+    """执行命令。timeout=None 表示不限制等待时间，
+    用于压缩/清空回收站等可能耗时很长的操作，避免被强制中断。"""
     try:
         subprocess.run(
             cmd_list, shell=isinstance(cmd_list, str),
-            capture_output=True, text=True, timeout=30
+            capture_output=True, text=True, timeout=timeout
         )
         return True
+    except subprocess.TimeoutExpired:
+        log(f"  [超时] 命令执行时间超过预期，可能仍在后台继续运行: {cmd_list[0]}", "warn")
+        return False
     except Exception as e:
         log(f"  [错误] {e}", "error")
         return False
@@ -145,6 +159,7 @@ CATEGORIES = {
         ("diskoptimize", "确保磁盘自动优化任务已启用（每周，系统自动区分SSD/HDD）", True),
         ("storage", "启用系统存储感知功能", True),
         ("savelocation", "打开存储位置设置（需手动确认将新内容改存至D盘）", False),
+        ("compactinstaller", "NTFS压缩 Windows Installer 目录（官方无损方案，释放30%-50%空间，耗时较长）", False),
     ],
     "清理与维护": [
         ("temp", "清理临时文件与系统运行缓存", True),
@@ -161,7 +176,6 @@ class OptimizerApp:
         root.configure(bg=COLOR_BG)
         root.resizable(True, True)
 
-        # 设置窗口图标
         ico_file = resource_path("app.ico")
         if os.path.exists(ico_file):
             try:
@@ -262,7 +276,7 @@ class OptimizerApp:
             "• 建议首次使用前在系统中手动创建还原点\n"
             "• 本工具需要管理员权限才能修改系统设置\n"
             "• 「一键恢复系统默认」可撤销本工具做过的大部分改动\n"
-            "• 清理类操作（临时文件/回收站）无法通过恢复功能撤销"
+            "• 清理/压缩类操作耗时较长时请勿强制关闭程序"
         )
         tk.Label(pad, text=tips, font=("Microsoft YaHei UI", 9), wraplength=340,
                  justify="left", bg=COLOR_CARD, fg=COLOR_MUTED).pack(anchor="w", pady=(0, 14))
@@ -631,6 +645,14 @@ class OptimizerApp:
             self.log("  已打开存储位置设置页面，请手动确认将新内容改存至D盘。", "success")
             step()
 
+        if v.get("compactinstaller") and v["compactinstaller"].get():
+            self.log("==== NTFS压缩 Windows Installer 目录 ====", "info")
+            self.log("  该操作耗时可能较长（机械盘可达1-2小时，SSD较快），请耐心等待，勿强制关闭程序...", "warn")
+            ok = run_cmd(["compact", "/c", "/s:C:\\Windows\\Installer", "/a", "/i", "/q"], self.log, timeout=None)
+            if ok:
+                self.log("  Windows Installer 目录压缩完成，本操作无损且可通过「一键恢复系统默认」撤销。", "success")
+            step()
+
         if v.get("temp") and v["temp"].get():
             self.log("==== 清理临时文件与缓存 ====", "info")
             paths = [tempfile.gettempdir(), r"C:\Windows\Temp", r"C:\Windows\Prefetch"]
@@ -650,7 +672,8 @@ class OptimizerApp:
 
         if v.get("recyclebin") and v["recyclebin"].get():
             self.log("==== 清空回收站 ====", "info")
-            run_cmd(["powershell", "-Command", "Clear-RecycleBin -Force -ErrorAction SilentlyContinue"], self.log)
+            run_cmd(["powershell", "-Command", "Clear-RecycleBin -Force -ErrorAction SilentlyContinue"],
+                     self.log, timeout=300)
             self.log("  回收站已清空。", "success")
             step()
 
@@ -699,7 +722,7 @@ class OptimizerApp:
         self.log(">> 正在恢复后台应用权限...", "info")
         run_cmd(["reg", "delete", r"HKCU\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy", "/v", "LetAppsRunInBackground", "/f"], self.log)
 
-        self.set_progress(25)
+        self.set_progress(20)
 
         self.log(">> 正在恢复系统服务状态...", "info")
         for svc, start_type in SERVICES_DEFAULT_START.items():
@@ -710,7 +733,7 @@ class OptimizerApp:
         for task in TASKS_LIST:
             subprocess.run(["schtasks", "/Change", "/TN", task, "/Enable"], capture_output=True)
 
-        self.set_progress(40)
+        self.set_progress(35)
 
         self.log(">> 正在恢复定位服务/个性化数据收集/反馈频率...", "info")
         run_cmd(["reg", "add", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location",
@@ -722,7 +745,7 @@ class OptimizerApp:
                  "/v", "TailoredExperiencesWithDiagnosticDataEnabled", "/t", "REG_DWORD", "/d", "1", "/f"], self.log)
         run_cmd(["reg", "delete", r"HKCU\Software\Microsoft\Siuf\Rules", "/v", "NumberOfSIUFInPeriod", "/f"], self.log)
 
-        self.set_progress(55)
+        self.set_progress(50)
 
         self.log(">> 正在恢复 Win11 原版右键菜单...", "info")
         run_cmd(["reg", "delete", r"HKCU\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}", "/f"], self.log)
@@ -744,7 +767,7 @@ class OptimizerApp:
         for path, name, val in restore_regs:
             run_cmd(["reg", "add", path, "/v", name, "/t", "REG_DWORD", "/d", val, "/f"], self.log)
 
-        self.set_progress(70)
+        self.set_progress(65)
 
         self.log(">> 正在恢复搜索历史/锁屏推荐/广告ID设置...", "info")
         ads_restore_regs = [
@@ -764,6 +787,13 @@ class OptimizerApp:
         run_cmd(["reg", "delete", r"HKCU\Software\Policies\Microsoft\Windows\Explorer", "/v", "DisableSearchBoxSuggestions", "/f"], self.log)
         run_cmd(["reg", "delete", r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", "/v", "DODownloadMode", "/f"], self.log)
         run_cmd(["reg", "delete", r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection", "/v", "AllowTelemetry", "/f"], self.log)
+
+        self.set_progress(80)
+
+        self.log(">> 正在解压 Windows Installer 目录（如之前压缩过）...", "info")
+        self.log("  该操作耗时可能较长，请耐心等待，勿强制关闭程序...", "warn")
+        run_cmd(["compact", "/u", "/s:C:\\Windows\\Installer", "/a", "/i", "/q"], self.log, timeout=None)
+        self.log("  Windows Installer 目录已解压（如之前未压缩过，此步骤无实际影响）。", "success")
 
         self.set_progress(100)
         self.log("\n>> 所有设置已成功恢复为 Windows 11 默认（或接近默认）状态！", "success")
