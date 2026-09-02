@@ -9,17 +9,11 @@ Copyright (c) 2026 glq. All rights reserved.
     - 安全纯净：仅修改微软标准策略与配置，不破坏系统核心组件
     - 现代界面：高分屏 DPI 自适应、原生打勾样式、自适应窗口尺寸、
       分色执行日志、多线程防假死、底部状态栏、关于弹窗
-
-本次更新内容：
-    1. 新增"NTFS压缩 Windows Installer 目录"功能：官方无损方案，
-       可释放约30%-50%磁盘空间，默认不勾选（耗时较长，用户主动选择）
-    2. 修复潜在问题：run_cmd() 原来固定 30 秒超时，对压缩这种
-       可能耗时数十分钟到数小时的操作会被强制中断（进程被杀死、
-       日志误报为"错误"）。现在 run_cmd() 支持自定义超时时间，
-       压缩/清空回收站等耗时操作已单独放宽超时限制
+    - 丝滑启动：注入独立 AppUserModelID，采用「隐藏->加载->渲染->亮相」无撕裂启动架构
 """
 
 import ctypes
+import math
 import os
 import shutil
 import subprocess
@@ -35,16 +29,14 @@ APP_AUTHOR = "glq"
 APP_COPYRIGHT = f"Copyright © 2026 {APP_AUTHOR}. All rights reserved."
 APP_DESC = "轻量 · 纯净 · 专为工程设计与日常使用调优的 Windows 11 优化清理工具"
 
+# 1. 注入独立 Windows AppUserModelID（任务栏独立图标与分组，防羽毛图标跳变）
+try:
+    APP_ID = f"glq.tools.win11optimizer.{APP_VERSION}"
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+except Exception:
+    pass
 
-def resource_path(relative_path):
-    """获取资源文件路径（兼容 PyInstaller 打包与源码运行）"""
-    try:
-        base_path = sys._MEIPASS
-    except Exception:
-        base_path = os.path.abspath(os.path.dirname(__file__))
-    return os.path.join(base_path, relative_path)
-
-
+# 2. DPI 感知适配（高分屏抗模糊）
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(1)
 except Exception:
@@ -52,6 +44,55 @@ except Exception:
         ctypes.windll.user32.SetProcessDPIAware()
     except Exception:
         pass
+
+
+def get_app_icon(icon_name="app.ico"):
+    """通用图标路径定位函数（兼容 PyInstaller 打包与源码运行）"""
+    base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base_dir, icon_name)
+
+
+def ensure_default_icon(ico_path):
+    """如果没有 ICO 图标文件，自动就地绘制并生成标准 Windows 11 风格多分辨率图标"""
+    if os.path.exists(ico_path):
+        return
+    try:
+        from PIL import Image, ImageDraw, ImageFilter
+        size = 256
+        img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        
+        # 渐变背景
+        margin = 16
+        r = 48
+        gradient = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        draw_grad = ImageDraw.Draw(gradient)
+        for y in range(size):
+            ratio = y / size
+            r_c = int(15 + (37 - 15) * ratio)
+            g_c = int(23 + (99 - 23) * ratio)
+            b_c = int(42 + (235 - 42) * ratio)
+            draw_grad.line([(0, y), (size, y)], fill=(r_c, g_c, b_c, 255))
+            
+        mask = Image.new("L", (size, size), 0)
+        draw_mask = ImageDraw.Draw(mask)
+        draw_mask.rounded_rectangle([margin, margin, size - margin, size - margin], radius=r, fill=255)
+        img.paste(gradient, (0, 0), mask)
+        
+        # 齿轮与闪电核心
+        draw = ImageDraw.Draw(img)
+        cx, cy = size // 2, size // 2
+        draw.ellipse([cx - 40, cy - 40, cx + 40, cy + 40], fill=(37, 99, 235, 255))
+        lightning_pts = [
+            (cx + 4, cy - 25), (cx - 15, cy + 2), (cx - 1, cy + 2),
+            (cx - 6, cy + 25), (cx + 15, cy - 2), (cx + 1, cy - 2),
+        ]
+        draw.polygon(lightning_pts, fill=(255, 255, 255, 255))
+        
+        sizes = [(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (16, 16)]
+        img.save(ico_path, format="ICO", sizes=sizes)
+    except Exception:
+        pass
+
 
 COLOR_BG = "#f1f5f9"
 COLOR_SIDEBAR = "#0f172a"
@@ -79,8 +120,7 @@ def run_as_admin():
 
 
 def run_cmd(cmd_list, log, timeout=30):
-    """执行命令。timeout=None 表示不限制等待时间，
-    用于压缩/清空回收站等可能耗时很长的操作，避免被强制中断。"""
+    """执行命令。timeout=None 表示不限制等待时间"""
     try:
         subprocess.run(
             cmd_list, shell=isinstance(cmd_list, str),
@@ -171,17 +211,29 @@ CATEGORIES = {
 class OptimizerApp:
     def __init__(self, root):
         self.root = root
-        self.vars = {}
-        root.title(f"{APP_NAME} {APP_VERSION}")
-        root.configure(bg=COLOR_BG)
-        root.resizable(True, True)
+        
+        # 核心 1：创建瞬间立刻隐藏（杜绝初始化未样式化时的白屏撕裂）
+        self.root.withdraw()
 
-        ico_file = resource_path("app.ico")
+        # 核心 2：绑定图标（带缺省自动生成保护）
+        ico_file = get_app_icon("app.ico")
+        if not os.path.exists(ico_file):
+            ensure_default_icon(ico_file)
+
         if os.path.exists(ico_file):
             try:
-                root.iconbitmap(ico_file)
+                self.root.iconbitmap(default=ico_file)
             except Exception:
                 pass
+
+        # 核心 3：强制刷新底层 Windows 消息泵
+        self.root.update_idletasks()
+
+        # ---------------- 基础 UI 框架构建 ----------------
+        self.vars = {}
+        self.root.title(f"{APP_NAME} {APP_VERSION}")
+        self.root.configure(bg=COLOR_BG)
+        self.root.resizable(True, True)
 
         self._setup_style()
         self._build_header()
@@ -191,6 +243,9 @@ class OptimizerApp:
 
         self.root.update_idletasks()
         self._fit_window_to_content()
+
+        # 核心 4：所有布局渲染完毕后平滑亮相！
+        self.root.deiconify()
 
     def _fit_window_to_content(self):
         req_w = self.root.winfo_reqwidth() + 20
