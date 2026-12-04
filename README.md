@@ -1,7 +1,7 @@
 # Win11 优化工具 (Win11 Optimizer)
 
 <p align="left">
-  <b>Version:</b> v1.1.0<br>
+  <b>Version:</b> v1.1.1<br>
   <b>License:</b> MIT License<br>
   <b>Copyright:</b> Copyright &copy; 2026 Longqi Gao.
 </p>
