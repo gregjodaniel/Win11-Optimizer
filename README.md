@@ -2,7 +2,8 @@
 
 <p align="left">
   <b>Version:</b> v1.1.0<br>
-  <b>Copyright:</b> Copyright &copy; 2026 glq. All rights reserved.
+  <b>License:</b> MIT License<br>
+  <b>Copyright:</b> Copyright &copy; 2026 Longqi Gao.
 </p>
 
 ---
@@ -69,5 +70,5 @@ pyinstaller --onefile --noconsole --uac-admin --icon=app.ico --add-data="app.ico
 
 ## 📄 版权与声明
 
-- 软件版权：Copyright &copy; 2026 **glq**. All rights reserved.
+- 软件版权：Copyright &copy; 2026 **Longqi Gao**，采用 MIT License 开源，详见 LICENSE 文件。
 - 仓库维护：**gregjodaniel**
